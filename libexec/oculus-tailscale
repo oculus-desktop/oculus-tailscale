@@ -1,0 +1,54 @@
+#!/bin/bash
+# Oculus Desktop: privileged half of the Tailscale integration. Runs through pkexec (see
+# /etc/polkit-1/rules.d/53-oculus-tailscale.rules); everything after setup is done unprivileged by
+# the logged-in user through `tailscale set --operator`.
+#   oculus-tailscale status    print "<enabled|disabled> <active|inactive>" for tailscaled.service (no prompt)
+#   oculus-tailscale enable    start tailscaled now and at every boot, and make the calling user its operator
+#   oculus-tailscale disable   disconnect and stop tailscaled, and keep it off at boot
+set -euo pipefail
+
+SOCKET=/run/tailscale/tailscaled.sock
+
+# The user who ran pkexec; root-only invocations (no PKEXEC_UID) have no operator to set.
+caller() {
+    if [ -n "${PKEXEC_UID:-}" ]; then
+        id -nu "$PKEXEC_UID"
+    fi
+}
+
+wait_for_socket() {
+    local i
+    for i in $(seq 1 50); do
+        [ -S "$SOCKET" ] && return 0
+        sleep 0.2
+    done
+    echo "tailscaled did not start" >&2
+    return 1
+}
+
+case "${1:-}" in
+status)
+    en=$(systemctl is-enabled tailscaled.service 2>/dev/null || true)
+    ac=$(systemctl is-active tailscaled.service 2>/dev/null || true)
+    [ "$en" = enabled ] && printf 'enabled ' || printf 'disabled '
+    [ "$ac" = active ] && echo active || echo inactive
+    ;;
+enable)
+    systemctl enable --now tailscaled.service
+    wait_for_socket
+    user=$(caller)
+    if [ -n "$user" ]; then
+        tailscale set --operator="$user"
+    fi
+    ;;
+disable)
+    if [ -S "$SOCKET" ]; then
+        tailscale down || true
+    fi
+    systemctl disable --now tailscaled.service
+    ;;
+*)
+    echo "usage: oculus-tailscale status|enable|disable" >&2
+    exit 2
+    ;;
+esac

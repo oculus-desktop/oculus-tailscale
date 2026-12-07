@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema path="/com/oculusdesktop/tailscale/" id="com.oculusdesktop.tailscale">
+    <key type="s" name="paused-exit-node">
+      <default>''</default>
+      <summary>Exit node paused for a captive portal sign-in</summary>
+      <description>Address of the exit node that was switched off while signing in to a captive portal. It is restored as soon as the network is fully online again. Empty when nothing is paused.</description>
+    </key>
+  </schema>
+</schemalist>

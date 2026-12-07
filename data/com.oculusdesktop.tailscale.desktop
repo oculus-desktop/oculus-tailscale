@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Tailscale
+Comment=Tailscale integration for Oculus Desktop
+Exec=com.oculusdesktop.tailscale
+Icon=network-vpn
+Type=Application
+NoDisplay=true
+DBusActivatable=true
+Categories=System;Network;
+OnlyShowIn=Pantheon;

@@ -1,0 +1,13 @@
+[Unit]
+Description=Oculus Desktop Tailscale integration (status, file receiving, captive portal handling)
+After=gnome-session-initialized.target
+
+[Install]
+WantedBy=gnome-session-initialized.target
+
+[Service]
+Type=dbus
+BusName=com.oculusdesktop.tailscale
+ExecStart=@bindir@/com.oculusdesktop.tailscale
+Restart=on-failure
+Slice=session.slice
