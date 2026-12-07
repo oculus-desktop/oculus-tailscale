@@ -39,7 +39,7 @@ public class Tailscale.Captive : Object {
 
             var notification = new Notification (_("Exit node paused"));
             notification.set_body (_("Sign in to this network. Your exit node turns back on once you are online."));
-            notification.set_icon (new ThemedIcon ("network-vpn"));
+            notification.set_icon (new ThemedIcon ("com.oculusdesktop.tailscale"));
             app.send_notification ("exit-node-paused", notification);
         } catch (Error e) {
             warning ("Could not pause the exit node: %s", e.message);
@@ -53,7 +53,7 @@ public class Tailscale.Captive : Object {
 
             var notification = new Notification (_("Exit node restored"));
             notification.set_body (_("You are online again and your exit node is back on."));
-            notification.set_icon (new ThemedIcon ("network-vpn"));
+            notification.set_icon (new ThemedIcon ("com.oculusdesktop.tailscale"));
             app.send_notification ("exit-node-resumed", notification);
         } catch (Error e) {
             warning ("Could not restore the exit node: %s", e.message);

@@ -2,7 +2,7 @@
 Name=Tailscale
 Comment=Tailscale integration for Oculus Desktop
 Exec=com.oculusdesktop.tailscale
-Icon=network-vpn
+Icon=com.oculusdesktop.tailscale
 Type=Application
 NoDisplay=true
 DBusActivatable=true

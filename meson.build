@@ -27,4 +27,4 @@ install_data(
     install_mode: 'rwxr-xr-x'
 )
 
-gnome.post_install(glib_compile_schemas: true)
+gnome.post_install(glib_compile_schemas: true, gtk_update_icon_cache: true)
