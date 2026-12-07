@@ -6,5 +6,10 @@
       <summary>Exit node paused for a captive portal sign-in</summary>
       <description>Address of the exit node that was switched off while signing in to a captive portal. It is restored as soon as the network is fully online again. Empty when nothing is paused.</description>
     </key>
+    <key type="a{ss}" name="network-exit-rules">
+      <default>{}</default>
+      <summary>Exit node to use on each network</summary>
+      <description>Maps a network (connection) name to "off" for no exit node, or to the address of the exit node to use there. Networks that are not listed keep whatever is set.</description>
+    </key>
   </schema>
 </schemalist>

@@ -23,11 +23,19 @@ public class Tailscale.Controller : Object {
     [DBus (name = "SSH")]
     public bool ssh { get; private set; default = false; }
     public string peers { get; private set; default = "[]"; }
+    /* JSON array of problems Tailscale reports (no route to DNS servers, a firewall blocking it, ...). */
+    public string health { get; private set; default = "[]"; }
+    /* JSON array of {url, target, funnel}: what this computer shares with the tailnet (or the internet). */
+    public string shares { get; private set; default = "[]"; }
+    /* The network (connection) the computer is on, and its exit node rule: "", "off" or an exit node address. */
+    public string current_network { get; private set; default = ""; }
+    public string current_network_rule { get; private set; default = ""; }
 
     private unowned GLib.Application app;
     private Settings settings;
     private Subprocess? login_process = null;
     private Subprocess? watcher = null;
+    private NetworkRules network_rules;
     private uint refresh_source = 0;
     private bool refreshing = false;
     private bool refresh_again = false;
@@ -36,8 +44,16 @@ public class Tailscale.Controller : Object {
         this.app = app;
         settings = new Settings ("com.oculusdesktop.tailscale");
         exit_node_paused = settings.get_string ("paused-exit-node") != "";
+        network_rules = new NetworkRules (this);
     }
 
+    [DBus (visible = false)]
+    public void update_network (string name, string rule) {
+        current_network = name;
+        current_network_rule = rule;
+    }
+
+    [DBus (visible = false)]
     public async void start () {
         try {
             yield refresh ();
@@ -103,6 +119,7 @@ public class Tailscale.Controller : Object {
                     debug ("Could not read prefs: %s", e.message);
                 }
                 apply (status, prefs);
+                yield refresh_shares ();
             } catch (Failure e) {
                 clear (e.code == Failure.UNAVAILABLE ? "Unavailable" : "Disabled");
             } catch (GLib.Error e) {
@@ -194,6 +211,18 @@ public class Tailscale.Controller : Object {
         var generator = new Json.Generator ();
         generator.root = builder.get_root ();
         peers = generator.to_data (null);
+
+        var health_builder = new Json.Builder ();
+        health_builder.begin_array ();
+        if (root.has_member ("Health") && !root.get_null_member ("Health")) {
+            foreach (var item in root.get_array_member ("Health").get_elements ()) {
+                health_builder.add_string_value (item.get_string ());
+            }
+        }
+        health_builder.end_array ();
+        var health_generator = new Json.Generator ();
+        health_generator.root = health_builder.get_root ();
+        health = health_generator.to_data (null);
 
         exit_node = exit_ip;
         exit_node_paused = settings.get_string ("paused-exit-node") != "";
@@ -306,4 +335,81 @@ public class Tailscale.Controller : Object {
             throw e;
         }
     }
+
+    /* ---- Sharing (Tailscale Serve and Funnel) ---- */
+
+    private async void refresh_shares () {
+        var builder = new Json.Builder ();
+        builder.begin_array ();
+        try {
+            var output = yield cli ({ "serve", "status", "--json" });
+            if (output.strip () != "" && output.strip () != "{}") {
+                var parser = new Json.Parser ();
+                parser.load_from_data (output);
+                var root = parser.get_root ().get_object ();
+                var funnel = root.has_member ("AllowFunnel") && !root.get_null_member ("AllowFunnel")
+                    ? root.get_object_member ("AllowFunnel") : null;
+
+                if (root.has_member ("Web") && !root.get_null_member ("Web")) {
+                    var web = root.get_object_member ("Web");
+                    foreach (var host in web.get_members ()) {
+                        var handlers = web.get_object_member (host).get_object_member ("Handlers");
+                        foreach (var path in handlers.get_members ()) {
+                            var handler = handlers.get_object_member (path);
+                            var target = json_str (handler, "Path");
+                            if (target == "") {
+                                target = json_str (handler, "Proxy");
+                            }
+
+                            builder.begin_object ();
+                            builder.set_member_name ("url").add_string_value ("https://%s%s".printf (host.replace (":443", ""), path));
+                            builder.set_member_name ("target").add_string_value (target);
+                            builder.set_member_name ("funnel").add_boolean_value (funnel != null && json_bool (funnel, host));
+                            builder.end_object ();
+                        }
+                    }
+                }
+            }
+        } catch (GLib.Error e) {
+            debug ("Could not read the shares: %s", e.message);
+        }
+        builder.end_array ();
+
+        var generator = new Json.Generator ();
+        generator.root = builder.get_root ();
+        shares = generator.to_data (null);
+    }
+
+    /* Shares a folder with the tailnet over HTTPS; with `funnel` it is reachable from the whole internet. */
+    public async void share_folder (string path, bool funnel) throws GLib.Error {
+        yield cli ({ funnel ? "funnel" : "serve", "--bg", "--yes", path });
+        yield refresh ();
+    }
+
+    public async void stop_sharing () throws GLib.Error {
+        try {
+            yield cli ({ "funnel", "reset" });
+        } catch (GLib.Error e) {
+            debug ("funnel reset: %s", e.message);
+        }
+        yield cli ({ "serve", "reset" });
+        yield refresh ();
+    }
+
+    /* ---- Diagnostics ---- */
+
+    /* The report of `tailscale netcheck`: UDP and IPv4/IPv6 reachability, the nearest relay and latencies. */
+    public async string netcheck () throws GLib.Error {
+        return yield cli ({ "netcheck" });
+    }
+
+    /* ---- Exit node per network ---- */
+
+    public void set_network_rule (string network, string rule) throws GLib.Error {
+        network_rules.set_rule (network, rule);
+        if (network == current_network) {
+            current_network_rule = rule;
+        }
+    }
 }
+
