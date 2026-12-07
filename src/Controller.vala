@@ -40,11 +40,80 @@ public class Tailscale.Controller : Object {
     private bool refreshing = false;
     private bool refresh_again = false;
 
+    private DBusConnection? connection = null;
+    private HashTable<string, Variant> sent = new HashTable<string, Variant> (str_hash, str_equal);
+    private GenericSet<string> pending = new GenericSet<string> (str_hash, str_equal);
+    private uint changed_source = 0;
+
+    private const string OBJECT_PATH = "/com/oculusdesktop/Tailscale1";
+
     public Controller (GLib.Application app) {
         this.app = app;
         settings = new Settings ("com.oculusdesktop.tailscale");
         exit_node_paused = settings.get_string ("paused-exit-node") != "";
         network_rules = new NetworkRules (this);
+    }
+
+    /* Vala exports properties but never emits PropertiesChanged, which is how clients keep their copies current. */
+    [DBus (visible = false)]
+    public void export (DBusConnection bus) throws IOError {
+        bus.register_object (OBJECT_PATH, this);
+        connection = bus;
+        notify.connect ((pspec) => {
+            pending.add (pspec.name);
+            if (changed_source == 0) {
+                changed_source = Idle.add (emit_changed);
+            }
+        });
+    }
+
+    private bool emit_changed () {
+        changed_source = 0;
+
+        var changed = new VariantBuilder (VariantType.VARDICT);
+        var count = 0;
+        pending.foreach ((property) => {
+            string name;
+            Variant value;
+            switch (property) {
+                case "state": name = "State"; value = state; break;
+                case "auth-url": name = "AuthURL"; value = auth_url; break;
+                case "self-name": name = "SelfName"; value = self_name; break;
+                case "self-ip": name = "SelfIP"; value = self_ip; break;
+                case "tailnet": name = "Tailnet"; value = tailnet; break;
+                case "magic-dns": name = "MagicDNS"; value = magic_dns; break;
+                case "magic-dns-suffix": name = "MagicDNSSuffix"; value = magic_dns_suffix; break;
+                case "exit-node": name = "ExitNode"; value = exit_node; break;
+                case "exit-node-allow-lan": name = "ExitNodeAllowLAN"; value = exit_node_allow_lan; break;
+                case "exit-node-paused": name = "ExitNodePaused"; value = exit_node_paused; break;
+                case "ssh": name = "SSH"; value = ssh; break;
+                case "peers": name = "Peers"; value = peers; break;
+                case "health": name = "Health"; value = health; break;
+                case "shares": name = "Shares"; value = shares; break;
+                case "current-network": name = "CurrentNetwork"; value = current_network; break;
+                case "current-network-rule": name = "CurrentNetworkRule"; value = current_network_rule; break;
+                default: return;
+            }
+
+            if (sent[name] == null || !sent[name].equal (value)) {
+                sent[name] = value;
+                changed.add ("{sv}", name, value);
+                count++;
+            }
+        });
+        pending.remove_all ();
+
+        if (count > 0) {
+            try {
+                connection.emit_signal (
+                    null, OBJECT_PATH, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+                    new Variant ("(s@a{sv}@as)", "com.oculusdesktop.Tailscale1", changed.end (), new Variant.strv ({}))
+                );
+            } catch (GLib.Error e) {
+                warning ("Could not announce a change: %s", e.message);
+            }
+        }
+        return Source.REMOVE;
     }
 
     [DBus (visible = false)]
@@ -236,19 +305,70 @@ public class Tailscale.Controller : Object {
     /* ---- D-Bus methods ---- */
 
     public async void up () throws GLib.Error {
+        yield ensure_operator ();
+
         if (login_process != null) {
             login_process.force_exit ();
         }
         // `tailscale up` keeps running until the user finishes signing in; the sign-in link shows up as AuthURL.
-        login_process = new Subprocess (SubprocessFlags.STDOUT_SILENCE | SubprocessFlags.STDERR_SILENCE, "tailscale", "up");
+        login_process = new Subprocess (SubprocessFlags.STDOUT_SILENCE | SubprocessFlags.STDERR_PIPE, "tailscale", "up");
         var current = login_process;
-        current.wait_async.begin (null, () => {
+        var finished = false;
+        string failure = "";
+        current.communicate_utf8_async.begin (null, null, (obj, res) => {
+            try {
+                string? stdout_text, stderr_text;
+                current.communicate_utf8_async.end (res, out stdout_text, out stderr_text);
+                failure = (stderr_text ?? "").strip ();
+            } catch (GLib.Error e) {
+                failure = e.message;
+            }
+            finished = true;
             if (login_process == current) {
                 login_process = null;
             }
             schedule_refresh ();
         });
-        schedule_refresh ();
+
+        // Stay until there is something to report: the link, a connection, or why `tailscale up` gave up.
+        for (var i = 0; i < 40 && !finished; i++) {
+            Timeout.add (250, up.callback);
+            yield;
+            yield refresh ();
+            if (auth_url != "" || state == "Running") {
+                break;
+            }
+        }
+
+        if (finished && login_process == null && !current.get_successful ()) {
+            throw new Failure.COMMAND_FAILED (failure);
+        }
+    }
+
+    /* Everything unprivileged here needs this user to be tailscaled's operator. The helper grants that, but
+     * tailscaled forgets it when it restarts while signed out, so check before every sign-in. */
+    private async void ensure_operator () throws GLib.Error {
+        try {
+            var parser = new Json.Parser ();
+            parser.load_from_data (yield cli ({ "debug", "prefs" }));
+            if (json_str (parser.get_root ().get_object (), "OperatorUser") == Environment.get_user_name ()) {
+                return;
+            }
+        } catch (Failure e) {
+            // tailscaled is not running: the helper starts it too
+            debug ("Could not read prefs: %s", e.message);
+        }
+
+        var helper = new Subprocess (SubprocessFlags.STDERR_PIPE, "pkexec", "/usr/libexec/oculus-tailscale", "enable");
+        string? stderr_text;
+        yield helper.communicate_utf8_async (null, null, null, out stderr_text);
+        if (!helper.get_successful ()) {
+            // 126 and 127: the authentication prompt was dismissed
+            var status = helper.get_exit_status ();
+            throw new Failure.COMMAND_FAILED (status == 126 || status == 127
+                ? _("Permission to manage Tailscale was not granted.")
+                : (stderr_text ?? "").strip ());
+        }
     }
 
     public async void down () throws GLib.Error {

@@ -14,7 +14,7 @@ public class Tailscale.Application : GLib.Application {
         base.dbus_register (connection, object_path);
 
         controller = new Controller (this);
-        connection.register_object ("/com/oculusdesktop/Tailscale1", controller);
+        controller.export (connection);
         return true;
     }
 
