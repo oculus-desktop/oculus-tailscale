@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=com.oculusdesktop.tailscale
+Exec=@bindir@/com.oculusdesktop.tailscale
+SystemdService=com.oculusdesktop.tailscale.service
