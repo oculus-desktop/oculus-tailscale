@@ -27,11 +27,6 @@ install_data(
     install_dir: get_option('datadir') / 'glib-2.0' / 'schemas'
 )
 
-dbus_service_config = configuration_data()
-dbus_service_config.set('bindir', bindir)
-configure_file(
-    input: 'com.oculusdesktop.tailscale.dbus.service.in',
-    output: 'com.oculusdesktop.tailscale.service',
-    configuration: dbus_service_config,
-    install_dir: get_option('datadir') / 'dbus-1' / 'services'
-)
+# In its own directory: the D-Bus service file has the same file name as the systemd unit, and two configure_file()
+# calls in one directory write the same build file, so one silently replaces the other.
+subdir('dbus')
