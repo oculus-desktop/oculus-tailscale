@@ -95,7 +95,7 @@ public class Tailscale.Receiver : Object {
 
         var notification = new Notification (_("File received"));
         notification.set_body (_("“%s” was saved to your Downloads folder.").printf (name));
-        notification.set_icon (new ThemedIcon ("document-save"));
+        notification.set_icon (new ThemedIcon ("com.oculusdesktop.tailscale"));
         notification.set_priority (NotificationPriority.NORMAL);
         notification.set_default_action_and_target_value ("app.show-in-files", new Variant.string (path));
         notification.add_button_with_target_value (_("Show in Files"), "app.show-in-files", new Variant.string (path));

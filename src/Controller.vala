@@ -324,12 +324,12 @@ public class Tailscale.Controller : Object {
 
             var notification = new Notification (_("Files sent"));
             notification.set_body (ngettext ("Sent %d file to %s.", "Sent %d files to %s.", count).printf (count, device));
-            notification.set_icon (new ThemedIcon ("document-send"));
+            notification.set_icon (new ThemedIcon ("com.oculusdesktop.tailscale"));
             app.send_notification (null, notification);
         } catch (GLib.Error e) {
             var notification = new Notification (_("Could not send files"));
             notification.set_body (e.message);
-            notification.set_icon (new ThemedIcon ("dialog-error"));
+            notification.set_icon (new ThemedIcon ("com.oculusdesktop.tailscale"));
             notification.set_priority (NotificationPriority.HIGH);
             app.send_notification (null, notification);
             throw e;
