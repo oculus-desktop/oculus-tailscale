@@ -29,6 +29,14 @@ public class Tailscale.Captive : Object {
         try {
             yield controller.pause_exit_node ();
 
+            // The panel starts the assistant as soon as the portal is detected, which can be a moment before the exit
+            // node is off, and the assistant quits when its first page fails to load. Starting it again now is
+            // harmless when it is still running (it only has one window) and recovers that case.
+            var assistant = new DesktopAppInfo ("com.oculusdesktop.capnet-assist.desktop");
+            if (assistant != null) {
+                assistant.launch (null, null);
+            }
+
             var notification = new Notification (_("Exit node paused"));
             notification.set_body (_("Sign in to this network. Your exit node turns back on once you are online."));
             notification.set_icon (new ThemedIcon ("network-vpn"));
