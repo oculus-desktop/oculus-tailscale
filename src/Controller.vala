@@ -30,6 +30,14 @@ public class Tailscale.Controller : Object {
     /* The network (connection) the computer is on, and its exit node rule: "", "off" or an exit node address. */
     public string current_network { get; private set; default = ""; }
     public string current_network_rule { get; private set; default = ""; }
+    /* The Headscale server signed in to instead of Tailscale's; "" for Tailscale. Set with the pkexec helper. */
+    public string server { get; private set; default = ""; }
+    /* A parent manages this computer: turning Tailscale off, signing out and changing the server need them. */
+    public bool managed { get; private set; default = false; }
+
+    private const string SERVER_FILE = "/etc/oculus/tailscale-server";
+    private const string MANAGED_MARKER = "/etc/oculus/family-managed";
+    private FileMonitor? settings_monitor = null;
 
     private unowned GLib.Application app;
     private Settings settings;
@@ -52,6 +60,28 @@ public class Tailscale.Controller : Object {
         settings = new Settings ("com.oculusdesktop.tailscale");
         exit_node_paused = settings.get_string ("paused-exit-node") != "";
         network_rules = new NetworkRules (this);
+
+        read_system_settings ();
+        try {
+            settings_monitor = File.new_for_path (Path.get_dirname (SERVER_FILE)).monitor_directory (FileMonitorFlags.NONE);
+            settings_monitor.changed.connect (() => {
+                read_system_settings ();
+                schedule_refresh ();
+            });
+        } catch (Error e) {
+            debug ("Not watching the Tailscale settings: %s", e.message);
+        }
+    }
+
+    private void read_system_settings () {
+        string contents = "";
+        try {
+            FileUtils.get_contents (SERVER_FILE, out contents);
+        } catch (FileError e) {
+            // Not set: Tailscale's own server
+        }
+        server = contents.strip ();
+        managed = FileUtils.test (MANAGED_MARKER, FileTest.EXISTS);
     }
 
     /* Vala exports properties but never emits PropertiesChanged, which is how clients keep their copies current. */
@@ -92,6 +122,8 @@ public class Tailscale.Controller : Object {
                 case "shares": name = "Shares"; value = shares; break;
                 case "current-network": name = "CurrentNetwork"; value = current_network; break;
                 case "current-network-rule": name = "CurrentNetworkRule"; value = current_network_rule; break;
+                case "server": name = "Server"; value = server; break;
+                case "managed": name = "Managed"; value = managed; break;
                 default: return;
             }
 
@@ -305,13 +337,22 @@ public class Tailscale.Controller : Object {
     /* ---- D-Bus methods ---- */
 
     public async void up () throws GLib.Error {
+        refuse_if_managed ();
         yield ensure_operator ();
+        yield refresh ();
 
         if (login_process != null) {
             login_process.force_exit ();
         }
         // `tailscale up` keeps running until the user finishes signing in; the sign-in link shows up as AuthURL.
-        login_process = new Subprocess (SubprocessFlags.STDOUT_SILENCE | SubprocessFlags.STDERR_PIPE, "tailscale", "up");
+        string[] command = { "tailscale", "up" };
+        if (state == "NeedsLogin" && server != "") {
+            /* Naming a server means naming every other non-default setting too, so start from the defaults.
+             * (`tailscale login` would not need that, but it refuses anyone but root.) */
+            command = { "tailscale", "up", "--reset", "--login-server=%s".printf (server),
+                        "--operator=%s".printf (Environment.get_user_name ()) };
+        }
+        login_process = new Subprocess.newv (command, SubprocessFlags.STDOUT_SILENCE | SubprocessFlags.STDERR_PIPE);
         var current = login_process;
         var finished = false;
         string failure = "";
@@ -371,12 +412,21 @@ public class Tailscale.Controller : Object {
         }
     }
 
+    private void refuse_if_managed () throws GLib.Error {
+        read_system_settings ();
+        if (managed) {
+            throw new Failure.COMMAND_FAILED (_("Tailscale is managed by your parent on this computer."));
+        }
+    }
+
     public async void down () throws GLib.Error {
+        refuse_if_managed ();
         yield cli ({ "down" });
         yield refresh ();
     }
 
     public async void logout () throws GLib.Error {
+        refuse_if_managed ();
         yield cli ({ "logout" });
         yield refresh ();
     }

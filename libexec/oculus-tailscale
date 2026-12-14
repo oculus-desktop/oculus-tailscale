@@ -5,9 +5,13 @@
 #   oculus-tailscale status    print "<enabled|disabled> <active|inactive>" for tailscaled.service (no prompt)
 #   oculus-tailscale enable    start tailscaled now and at every boot, and make the calling user its operator
 #   oculus-tailscale disable   disconnect and stop tailscaled, and keep it off at boot
+#   oculus-tailscale set-server URL|""   sign in to a Headscale server instead of Tailscale's ("" goes back); signs out
 set -euo pipefail
 
 SOCKET=/run/tailscale/tailscaled.sock
+SERVER_FILE=/etc/oculus/tailscale-server
+# Written by oculus-familyd while this computer is managed by a parent: then nobody is tailscaled's operator
+MANAGED_MARKER=/etc/oculus/family-managed
 
 # The user who ran pkexec; root-only invocations (no PKEXEC_UID) have no operator to set.
 caller() {
@@ -37,7 +41,9 @@ enable)
     systemctl enable --now tailscaled.service
     wait_for_socket
     user=$(caller)
-    if [ -n "$user" ]; then
+    if [ -e "$MANAGED_MARKER" ]; then
+        tailscale set --operator=
+    elif [ -n "$user" ]; then
         tailscale set --operator="$user"
     fi
     ;;
@@ -47,8 +53,29 @@ disable)
     fi
     systemctl disable --now tailscaled.service
     ;;
+set-server)
+    [ $# = 2 ] || { echo "usage: oculus-tailscale set-server URL" >&2; exit 2; }
+    url=${2%/}
+    if [ -n "$url" ] && ! [[ $url =~ ^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$ ]]; then
+        echo "not an https:// server address: $url" >&2
+        exit 2
+    fi
+    old=$(cat "$SERVER_FILE" 2>/dev/null || true)
+    [ "$url" != "$old" ] || exit 0
+    # Sign out of the old server while it is still the one tailscaled talks to
+    if [ -S "$SOCKET" ]; then
+        tailscale logout || true
+    fi
+    if [ -n "$url" ]; then
+        install -d -m 0755 "$(dirname "$SERVER_FILE")"
+        printf '%s\n' "$url" > "$SERVER_FILE"
+        chmod 0644 "$SERVER_FILE"
+    else
+        rm -f "$SERVER_FILE"
+    fi
+    ;;
 *)
-    echo "usage: oculus-tailscale status|enable|disable" >&2
+    echo "usage: oculus-tailscale status|enable|disable|set-server" >&2
     exit 2
     ;;
 esac
