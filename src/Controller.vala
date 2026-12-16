@@ -74,13 +74,14 @@ public class Tailscale.Controller : Object {
     }
 
     private void read_system_settings () {
-        string contents = "";
         try {
+            string contents;
             FileUtils.get_contents (SERVER_FILE, out contents);
+            server = contents.strip ();
         } catch (FileError e) {
-            // Not set: Tailscale's own server
+            // Not set: Tailscale's own server. A failed read leaves contents null, so don't use it
+            server = "";
         }
-        server = contents.strip ();
         managed = FileUtils.test (MANAGED_MARKER, FileTest.EXISTS);
     }
 
