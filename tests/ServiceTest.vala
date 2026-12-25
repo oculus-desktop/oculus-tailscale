@@ -1,6 +1,12 @@
 /* The service against a fake `tailscale` command, a fake pkexec, and stand-ins on a private bus for NetworkManager
  * and the notification server. */
 
+[CCode (cname = "g_assert_cmpuint", cheader_filename = "glib.h")]
+extern void assert_cmpuint64 (uint64 n1, CompareOperator cmp, uint64 n2);
+
+[CCode (cname = "g_assert_cmpint", cheader_filename = "glib.h")]
+extern void assert_cmpint64 (int64 n1, CompareOperator cmp, int64 n2);
+
 string dir;
 FakeNetworkManager network;
 FakeNotifications notifications;
@@ -93,7 +99,7 @@ delegate bool Condition ();
 void wait_for (owned Condition done, int seconds = 10) {
     var until = get_monotonic_time () + seconds * TimeSpan.SECOND;
     while (!done ()) {
-        assert (get_monotonic_time () < until);
+        assert_cmpint64 (get_monotonic_time (), CompareOperator.LT, until);
         if (!MainContext.default ().iteration (false)) {
             Thread.usleep (1000);
         }
@@ -182,15 +188,17 @@ void test_status () {
                             "/api": {"Proxy": "http://127.0.0.1:3000"}}}},
                           "AllowFunnel": {"desk.tail1.ts.net:443": true}}""");
     refresh ();
-    assert (controller.state == "Running");
-    assert (controller.self_name == "desk");
+    assert_cmpstr (controller.state, CompareOperator.EQ, "Running");
+    assert_cmpstr (controller.self_name, CompareOperator.EQ, "desk");
     // IPv4 is preferred
-    assert (controller.self_ip == "100.64.0.1");
-    assert (controller.tailnet == "home.example");
-    assert (controller.magic_dns_suffix == "tail1.ts.net");
-    assert (controller.magic_dns && controller.exit_node_allow_lan && controller.ssh);
-    assert (controller.exit_node == "");
-    assert (controller.health == """["DNS is not reachable"]""");
+    assert_cmpstr (controller.self_ip, CompareOperator.EQ, "100.64.0.1");
+    assert_cmpstr (controller.tailnet, CompareOperator.EQ, "home.example");
+    assert_cmpstr (controller.magic_dns_suffix, CompareOperator.EQ, "tail1.ts.net");
+    assert_true (controller.magic_dns);
+    assert_true (controller.exit_node_allow_lan);
+    assert_true (controller.ssh);
+    assert_cmpstr (controller.exit_node, CompareOperator.EQ, "");
+    assert_cmpstr (controller.health, CompareOperator.EQ, """["DNS is not reachable"]""");
 
     var parser = new Json.Parser ();
     try {
@@ -199,28 +207,32 @@ void test_status () {
         error (e.message);
     }
     var peers = parser.get_root ().get_array ();
-    assert (peers.get_length () == 2);
+    assert_cmpuint (peers.get_length (), CompareOperator.EQ, 2);
     // Sorted by name whatever its case
     var alpha = peers.get_object_element (0);
     var zed = peers.get_object_element (1);
-    assert (alpha.get_string_member ("name") == "Alpha");
-    assert (alpha.get_string_member ("dns_name") == "alpha.tail1.ts.net");
-    assert (alpha.get_string_member ("ip") == "fd7a::3");
-    assert (alpha.get_boolean_member ("direct") && alpha.get_boolean_member ("owner"));
-    assert (!zed.get_boolean_member ("direct") && !zed.get_boolean_member ("owner"));
-    assert (zed.get_string_member ("relay") == "fra");
+    assert_cmpstr (alpha.get_string_member ("name"), CompareOperator.EQ, "Alpha");
+    assert_cmpstr (alpha.get_string_member ("dns_name"), CompareOperator.EQ, "alpha.tail1.ts.net");
+    assert_cmpstr (alpha.get_string_member ("ip"), CompareOperator.EQ, "fd7a::3");
+    assert_true (alpha.get_boolean_member ("direct"));
+    assert_true (alpha.get_boolean_member ("owner"));
+    assert_false (zed.get_boolean_member ("direct"));
+    assert_false (zed.get_boolean_member ("owner"));
+    assert_cmpstr (zed.get_string_member ("relay"), CompareOperator.EQ, "fra");
 
-    assert ("\"url\":\"https://desk.tail1.ts.net/api\"" in controller.shares);
-    assert ("\"target\":\"/home/a/Public\"" in controller.shares);
-    assert ("\"funnel\":true" in controller.shares);
+    assert_true ("\"url\":\"https://desk.tail1.ts.net/api\"" in controller.shares);
+    assert_true ("\"target\":\"/home/a/Public\"" in controller.shares);
+    assert_true ("\"funnel\":true" in controller.shares);
     put ("serve.json", "{}");
 
     // The daemon going away clears what was known
     put ("daemon-down", "");
     refresh ();
     FileUtils.remove (Path.build_filename (dir, "daemon-down"));
-    assert (controller.state == "Disabled");
-    assert (controller.peers == "[]" && controller.self_ip == "" && controller.tailnet == "");
+    assert_cmpstr (controller.state, CompareOperator.EQ, "Disabled");
+    assert_cmpstr (controller.peers, CompareOperator.EQ, "[]");
+    assert_cmpstr (controller.self_ip, CompareOperator.EQ, "");
+    assert_cmpstr (controller.tailnet, CompareOperator.EQ, "");
 }
 
 void test_not_installed () {
@@ -228,7 +240,7 @@ void test_not_installed () {
     Environment.set_variable ("PATH", "/nonexistent", true);
     refresh ();
     Environment.set_variable ("PATH", path, true);
-    assert (controller.state == "Unavailable");
+    assert_cmpstr (controller.state, CompareOperator.EQ, "Unavailable");
 }
 
 void test_commands () {
@@ -252,15 +264,19 @@ void test_commands () {
         controller.share_folder.end (share);
         controller.share_folder.end (tailnet_share);
         controller.stop_sharing.end (stop);
-        assert (controller.netcheck.end (check) == "UDP: true\n");
+        assert_cmpstr (controller.netcheck.end (check), CompareOperator.EQ, "UDP: true\n");
     } catch (Error e) {
         error (e.message);
     }
-    assert (called ("down") && called ("logout"));
-    assert (called ("set --accept-dns=false") && called ("set --ssh=true"));
-    assert (called ("set --exit-node-allow-lan-access=true"));
-    assert (called ("funnel --bg --yes /srv/x") && called ("serve --bg --yes /srv/y"));
-    assert (called ("funnel reset") && called ("serve reset"));
+    assert_true (called ("down"));
+    assert_true (called ("logout"));
+    assert_true (called ("set --accept-dns=false"));
+    assert_true (called ("set --ssh=true"));
+    assert_true (called ("set --exit-node-allow-lan-access=true"));
+    assert_true (called ("funnel --bg --yes /srv/x"));
+    assert_true (called ("serve --bg --yes /srv/y"));
+    assert_true (called ("funnel reset"));
+    assert_true (called ("serve reset"));
 }
 
 void test_sign_in () {
@@ -276,9 +292,9 @@ void test_sign_in () {
         error (e.message);
     }
     // Not yet the operator: the helper was asked, then the link came out
-    assert (called ("pkexec /usr/libexec/oculus-tailscale enable"));
-    assert (called ("up"));
-    assert (controller.auth_url == "https://login.example/a/b");
+    assert_true (called ("pkexec /usr/libexec/oculus-tailscale enable"));
+    assert_true (called ("up"));
+    assert_cmpstr (controller.auth_url, CompareOperator.EQ, "https://login.example/a/b");
 
     // Already the operator: no password prompt
     put ("prefs.json", "{\"OperatorUser\": \"%s\"}".printf (Environment.get_user_name ()));
@@ -290,10 +306,10 @@ void test_sign_in () {
         controller.up.end (refused);
         assert_not_reached ();
     } catch (Error e) {
-        assert (e.message.has_suffix ("backend refused"));
+        assert_true (e.message.has_suffix ("backend refused"));
     }
     FileUtils.remove (Path.build_filename (dir, "up-fails"));
-    assert (!("pkexec" in slurp ("calls")));
+    assert_false ("pkexec" in slurp ("calls"));
 
     // The prompt dismissed
     put ("prefs.json", "{}");
@@ -303,7 +319,7 @@ void test_sign_in () {
         controller.up.end (dismissed);
         assert_not_reached ();
     } catch (Error e) {
-        assert (e.message == "Permission to manage Tailscale was not granted.");
+        assert_cmpstr (e.message, CompareOperator.EQ, "Permission to manage Tailscale was not granted.");
     }
 }
 
@@ -311,12 +327,13 @@ void test_exit_node_pause () {
     set_running ();
     put ("prefs.json", """{"ExitNodeIP": "100.64.0.2"}""");
     refresh ();
-    assert (controller.exit_node == "100.64.0.2");
+    assert_cmpstr (controller.exit_node, CompareOperator.EQ, "100.64.0.2");
 
     put ("calls", "");
     var paused = run_async ((done) => controller.pause_exit_node.begin (done));
-    assert (controller.exit_node_paused && controller.exit_node == "");
-    assert (called ("set --exit-node="));
+    assert_true (controller.exit_node_paused);
+    assert_cmpstr (controller.exit_node, CompareOperator.EQ, "");
+    assert_true (called ("set --exit-node="));
     var resumed = run_async ((done) => controller.resume_exit_node.begin (done));
     try {
         controller.pause_exit_node.end (paused);
@@ -324,9 +341,10 @@ void test_exit_node_pause () {
     } catch (Error e) {
         error (e.message);
     }
-    assert (called ("set --exit-node=100.64.0.2"));
-    assert (!controller.exit_node_paused && controller.exit_node == "100.64.0.2");
-    assert (new Settings ("com.oculusdesktop.tailscale").get_string ("paused-exit-node") == "");
+    assert_true (called ("set --exit-node=100.64.0.2"));
+    assert_false (controller.exit_node_paused);
+    assert_cmpstr (controller.exit_node, CompareOperator.EQ, "100.64.0.2");
+    assert_cmpstr (new Settings ("com.oculusdesktop.tailscale").get_string ("paused-exit-node"), CompareOperator.EQ, "");
 }
 
 void test_captive_portal () {
@@ -346,7 +364,7 @@ void test_captive_portal () {
     network.announce ("Connectivity", new Variant.uint32 (4));
     wait_for (() => !controller.exit_node_paused && controller.exit_node == "100.64.0.2"
               && "Exit node restored" in notifications.seen);
-    assert (captive != null);
+    assert_nonnull (captive);
 }
 
 void test_send_files () {
@@ -359,7 +377,7 @@ void test_send_files () {
     } catch (Error e) {
         error (e.message);
     }
-    assert (called ("file cp /a /b c zed:"));
+    assert_true (called ("file cp /a /b c zed:"));
     wait_for (() => "Files sent: Sent 2 files to zed." in notifications.seen);
 
     put ("cp-fails", "");
@@ -369,7 +387,7 @@ void test_send_files () {
         controller.send_files.end (failed);
         assert_not_reached ();
     } catch (Error e) {
-        assert (e is Tailscale.Failure.COMMAND_FAILED);
+        assert_true (e is Tailscale.Failure.COMMAND_FAILED);
     }
     wait_for (() => "Could not send files: no such peer" in notifications.seen);
 }
@@ -392,13 +410,15 @@ void test_receiver () {
     append ("inbox", "waiting for files");
     append ("inbox", "wrote photo.jpg as /tmp/photo.jpg (12 bytes)");
     wait_for (() => "File received" in notifications.seen);
-    assert ("“photo.jpg” was saved to your Downloads folder." in notifications.seen);
-    assert ("Show in Files" in notifications.seen && "Open" in notifications.seen);
+    assert_true ("“photo.jpg” was saved to your Downloads folder." in notifications.seen);
+    assert_true ("Show in Files" in notifications.seen);
+    assert_true ("Open" in notifications.seen);
 
     // Switched off: the receiver is stopped
     put ("status.json", """{"BackendState": "Stopped"}""");
     refresh ();
-    assert (receiver != null && controller.state == "Stopped");
+    assert_nonnull (receiver);
+    assert_cmpstr (controller.state, CompareOperator.EQ, "Stopped");
 }
 
 void test_network_rules () {
@@ -413,9 +433,9 @@ void test_network_rules () {
     } catch (Error e) {
         error (e.message);
     }
-    assert (controller.current_network_rule == "off");
+    assert_cmpstr (controller.current_network_rule, CompareOperator.EQ, "off");
     var rules = new Settings ("com.oculusdesktop.tailscale").get_value ("network-exit-rules");
-    assert (rules.n_children () == 2);
+    assert_cmpuint64 (rules.n_children (), CompareOperator.EQ, 2);
 
     // Connecting to a network with a rule applies it
     put ("calls", "");
@@ -453,11 +473,11 @@ void test_bus () {
     put ("status.json", """{"BackendState": "Stopped", "Self": {"HostName": "renamed"}}""");
     refresh ();
     wait_for (() => announced["State"] != null && announced["SelfName"] != null);
-    assert (announced["State"].get_string () == "Stopped");
-    assert (announced["SelfName"].get_string () == "renamed");
-    assert (announced["SelfIP"].get_string () == "");
+    assert_cmpstr (announced["State"].get_string (), CompareOperator.EQ, "Stopped");
+    assert_cmpstr (announced["SelfName"].get_string (), CompareOperator.EQ, "renamed");
+    assert_cmpstr (announced["SelfIP"].get_string (), CompareOperator.EQ, "");
     // Only what changed
-    assert (announced["Managed"] == null);
+    assert_null (announced["Managed"]);
 }
 
 /* The watcher's output makes the service read the status again */
@@ -465,7 +485,7 @@ void test_watch () {
     set_running ();
     var done = run_async ((ready) => controller.start.begin (ready));
     controller.start.end (done);
-    assert (controller.state == "Running");
+    assert_cmpstr (controller.state, CompareOperator.EQ, "Running");
     wait_for (() => FileUtils.test (Path.build_filename (dir, "ipn"), FileTest.EXISTS));
     Thread.usleep (300000);
     put ("status.json", """{"BackendState": "NeedsMachineAuth"}""");
