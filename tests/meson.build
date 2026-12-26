@@ -7,9 +7,6 @@ service_test = executable(
     build_by_default: false,
 )
 
-# A bus of its own, standing in for both the session and the system bus
-dbus_run_session = find_program('dbus-run-session', required: false)
-if dbus_run_session.found()
-    test('service', dbus_run_session, args: ['--', service_test], timeout: 90,
-         env: ['SCHEMA_FILE=' + meson.project_source_root() / 'data' / 'com.oculusdesktop.tailscale.gschema.xml'])
-endif
+# The test starts a bus of its own, standing in for both the session and the system bus
+test('service', service_test, timeout: 90,
+     env: ['SCHEMA_FILE=' + meson.project_source_root() / 'data' / 'com.oculusdesktop.tailscale.gschema.xml'])

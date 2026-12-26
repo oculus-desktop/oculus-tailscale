@@ -1,5 +1,5 @@
 /* The service against a fake `tailscale` command, a fake pkexec, and stand-ins on a private bus for NetworkManager
- * and the notification server. */
+ * and the notification server. Each case has a service of its own, over fake commands in a folder of its own. */
 
 [CCode (cname = "g_assert_cmpuint", cheader_filename = "glib.h")]
 extern void assert_cmpuint64 (uint64 n1, CompareOperator cmp, uint64 n2);
@@ -8,6 +8,9 @@ extern void assert_cmpuint64 (uint64 n1, CompareOperator cmp, uint64 n2);
 extern void assert_cmpint64 (int64 n1, CompareOperator cmp, int64 n2);
 
 string dir;
+/* The program's folder, which the cases' folders are in */
+string base_dir;
+string base_path;
 FakeNetworkManager network;
 FakeNotifications notifications;
 GLib.Application app;
@@ -449,7 +452,7 @@ void test_network_rules () {
     wait_for (() => controller.current_network == "" && controller.current_network_rule == "");
 }
 
-void test_bus () {
+void test_bus_export () {
     set_running ();
     refresh ();
     DBusConnection bus;
@@ -494,6 +497,9 @@ void test_watch () {
 }
 
 /* GIO's network monitor asks NetworkManager synchronously, so the stand-ins answer from a thread of their own */
+/* Set once the bus is about to stop, which the services' thread sees */
+int stopping;
+
 void serve_in_thread () {
     var ready = new AsyncQueue<string> ();
     new Thread<void> ("services", () => {
@@ -515,47 +521,114 @@ void serve_in_thread () {
                 if (++owned_names == 2) {
                     ready.push ("");
                 }
-            }, () => error ("a name was lost"));
+            }, () => {
+                /* Every name goes with the bus at the end */
+                if (AtomicInt.get (ref stopping) == 0) {
+                    error ("a name was lost");
+                }
+            });
         }
         new MainLoop (context).run ();
     });
     ready.pop ();
 }
 
-public int main (string[] args) {
-    try {
-        dir = DirUtils.make_tmp ("tailscale-test-XXXXXX");
-        uint8[] schema;
-        File.new_for_path (Environment.get_variable ("SCHEMA_FILE")).load_contents (null, out schema, null);
-        FileUtils.set_data (Path.build_filename (dir, "test.gschema.xml"), schema);
-        new Subprocess (SubprocessFlags.NONE, "glib-compile-schemas", dir).wait_check ();
-    } catch (Error e) {
-        error (e.message);
+void remove_tree (string path) {
+    if (FileUtils.test (path, FileTest.IS_DIR) && !FileUtils.test (path, FileTest.IS_SYMLINK)) {
+        try {
+            var folder = Dir.open (path);
+            unowned string? name;
+            while ((name = folder.read_name ()) != null) {
+                remove_tree (Path.build_filename (path, name));
+            }
+        } catch (FileError e) {
+            error (e.message);
+        }
     }
+    assert_cmpint (FileUtils.remove (path), CompareOperator.EQ, 0);
+}
+
+void set_up (void* fixture) {
+    dir = DirUtils.mkdtemp (Path.build_filename (base_dir, "case-XXXXXX"));
+    assert_nonnull (dir);
     put ("tailscale", FAKE_TAILSCALE);
     put ("pkexec", "#!/bin/sh\necho \"pkexec $*\" >> \"$FAKE_DIR/calls\"\nexit $(cat \"$FAKE_DIR/pkexec-status\")\n");
     FileUtils.chmod (Path.build_filename (dir, "tailscale"), 0755);
     FileUtils.chmod (Path.build_filename (dir, "pkexec"), 0755);
-
-    var bus_address = Environment.get_variable ("DBUS_SESSION_BUS_ADDRESS") ?? "";
-    // Nothing of the computer's own: its commands, settings, folders, network or system bus
-    Environment.set_variable ("PATH", "%s:%s".printf (dir, Environment.get_variable ("PATH")), true);
-    Environment.set_variable ("HOME", dir, true);
-    Environment.set_variable ("XDG_DOWNLOAD_DIR", Path.build_filename (dir, "Downloads"), true);
-    Environment.set_variable ("XDG_CONFIG_HOME", Path.build_filename (dir, "config"), true);
+    Environment.set_variable ("PATH", "%s:%s".printf (dir, base_path), true);
     Environment.set_variable ("FAKE_DIR", dir, true);
+
+    var settings = new Settings ("com.oculusdesktop.tailscale");
+    settings.reset ("paused-exit-node");
+    settings.reset ("network-exit-rules");
+
+    /* Online, on the first network, whatever the case before left */
+    network.connectivity = 4;
+    network.announce ("Connectivity", new Variant.uint32 (4));
+    network.primary_connection = new ObjectPath ("/nm/active/1");
+    network.announce ("PrimaryConnection", new Variant.object_path ("/nm/active/1"));
+    notifications.seen = "";
+
+    set_running ();
+    put ("status.json", """{"BackendState": "Stopped"}""");
+    controller = new Tailscale.Controller (app);
+}
+
+void tear_down (void* fixture) {
+    /* Let what the case asked for finish before its commands go away */
+    settle ();
+    controller = null;
+    Environment.set_variable ("PATH", base_path, true);
+    remove_tree (dir);
+}
+
+public int main (string[] args) {
+    try {
+        base_dir = DirUtils.make_tmp ("tailscale-test-XXXXXX");
+        uint8[] schema;
+        File.new_for_path (Environment.get_variable ("SCHEMA_FILE")).load_contents (null, out schema, null);
+        FileUtils.set_data (Path.build_filename (base_dir, "test.gschema.xml"), schema);
+        new Subprocess (SubprocessFlags.NONE, "glib-compile-schemas", base_dir).wait_check ();
+    } catch (Error e) {
+        error (e.message);
+    }
+    base_path = Environment.get_variable ("PATH");
+
+    // Nothing of the computer's own: its commands, settings, folders, network or system bus
+    Environment.set_variable ("HOME", base_dir, true);
+    Environment.set_variable ("XDG_DOWNLOAD_DIR", Path.build_filename (base_dir, "Downloads"), true);
+    Environment.set_variable ("XDG_CONFIG_HOME", Path.build_filename (base_dir, "config"), true);
     Environment.set_variable ("TEST_PID", ((int) Posix.getpid ()).to_string (), true);
-    Environment.set_variable ("GSETTINGS_SCHEMA_DIR", dir, true);
+    Environment.set_variable ("GSETTINGS_SCHEMA_DIR", base_dir, true);
     Environment.set_variable ("GSETTINGS_BACKEND", "memory", true);
-    Environment.set_variable ("DBUS_SYSTEM_BUS_ADDRESS", bus_address, true);
     Environment.set_variable ("GNOTIFICATION_BACKEND", "freedesktop", true);
     Environment.set_variable ("GIO_USE_NETWORK_MONITOR", "networkmanager", true);
     Environment.set_variable ("LANGUAGE", "C", true);
 
     Test.init (ref args);
     Log.set_always_fatal (LogLevelFlags.LEVEL_ERROR | LogLevelFlags.LEVEL_CRITICAL);
-    if (bus_address == "") {
+    /* The bus is a program of its own, which a package build need not have */
+    if (Environment.find_program_in_path ("dbus-daemon") == null) {
+        remove_tree (base_dir);
         return 77;
+    }
+
+    // A bus of the test's own, standing in for both the session and the system bus
+    var test_bus = new TestDBus (TestDBusFlags.NONE);
+    test_bus.up ();
+    Environment.set_variable ("DBUS_SYSTEM_BUS_ADDRESS", test_bus.get_bus_address (), true);
+    /* Held until the end: a connection dropped and asked for again is a new one, which ends the program when the
+     * bus goes */
+    DBusConnection session;
+    DBusConnection system;
+    try {
+        // Kept, and stopping the private bus at the end must not end the test
+        session = Bus.get_sync (BusType.SESSION);
+        session.exit_on_close = false;
+        system = Bus.get_sync (BusType.SYSTEM);
+        system.exit_on_close = false;
+    } catch (IOError e) {
+        error (e.message);
     }
 
     network = new FakeNetworkManager ();
@@ -567,20 +640,33 @@ public int main (string[] args) {
     } catch (Error e) {
         error (e.message);
     }
-    set_running ();
-    put ("status.json", """{"BackendState": "Stopped"}""");
-    controller = new Tailscale.Controller (app);
 
-    Test.add_func ("/controller/status", test_status);
-    Test.add_func ("/controller/not-installed", test_not_installed);
-    Test.add_func ("/controller/commands", test_commands);
-    Test.add_func ("/controller/sign-in", test_sign_in);
-    Test.add_func ("/controller/exit-node-pause", test_exit_node_pause);
-    Test.add_func ("/controller/send-files", test_send_files);
-    Test.add_func ("/captive/portal", test_captive_portal);
-    Test.add_func ("/network-rules/apply", test_network_rules);
-    Test.add_func ("/receiver/files", test_receiver);
-    Test.add_func ("/controller/bus", test_bus);
-    Test.add_func ("/watch/ipn", test_watch);
-    return Test.run ();
+    var controller_suite = new TestSuite ("controller");
+    controller_suite.add (new TestCase ("status", set_up, (fixture) => test_status (), tear_down));
+    controller_suite.add (new TestCase ("not-installed", set_up, (fixture) => test_not_installed (), tear_down));
+    controller_suite.add (new TestCase ("commands", set_up, (fixture) => test_commands (), tear_down));
+    controller_suite.add (new TestCase ("sign-in", set_up, (fixture) => test_sign_in (), tear_down));
+    controller_suite.add (new TestCase ("exit-node-pause", set_up, (fixture) => test_exit_node_pause (), tear_down));
+    controller_suite.add (new TestCase ("send-files", set_up, (fixture) => test_send_files (), tear_down));
+    controller_suite.add (new TestCase ("bus", set_up, (fixture) => test_bus_export (), tear_down));
+    TestSuite.get_root ().add_suite ((owned) controller_suite);
+    var captive_suite = new TestSuite ("captive");
+    captive_suite.add (new TestCase ("portal", set_up, (fixture) => test_captive_portal (), tear_down));
+    TestSuite.get_root ().add_suite ((owned) captive_suite);
+    var rules_suite = new TestSuite ("network-rules");
+    rules_suite.add (new TestCase ("apply", set_up, (fixture) => test_network_rules (), tear_down));
+    TestSuite.get_root ().add_suite ((owned) rules_suite);
+    var receiver_suite = new TestSuite ("receiver");
+    receiver_suite.add (new TestCase ("files", set_up, (fixture) => test_receiver (), tear_down));
+    TestSuite.get_root ().add_suite ((owned) receiver_suite);
+    var watch_suite = new TestSuite ("watch");
+    watch_suite.add (new TestCase ("ipn", set_up, (fixture) => test_watch (), tear_down));
+    TestSuite.get_root ().add_suite ((owned) watch_suite);
+
+    var status = Test.run ();
+    // Not down(), which waits for connections that the service keeps until the process ends
+    AtomicInt.set (ref stopping, 1);
+    test_bus.stop ();
+    remove_tree (base_dir);
+    return status;
 }
